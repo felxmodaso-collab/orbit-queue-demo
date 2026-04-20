@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>orbit / queue infrastructure for background jobs</title>
+<meta name="description" content="Distributed job queues for Node, Python and Go. Deploy workers, see every retry, stop guessing at failures." />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600;700&family=VT323&display=swap" rel="stylesheet" />
+<style>
+  :root {
+    --void: #05060e;
+    --paper: #e8e5dc;
+    --cyan: #5eead4;
+    --magenta: #f472b6;
+    --amber: #fbbf24;
+    --dim: #42476b;
+    --dim-2: #1a1e35;
+    --grid: rgba(94, 234, 212, 0.07);
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    font-family: 'IBM Plex Mono', ui-monospace, monospace;
+    background: var(--void);
+    color: var(--paper);
+    min-height: 100vh;
+    font-weight: 400;
+    font-size: 14px;
+    line-height: 1.55;
+    overflow-x: hidden;
+    letter-spacing: 0.01em;
+  }
+
+  /* GRID BG */
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background-image:
+      linear-gradient(to right, var(--grid) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--grid) 1px, transparent 1px);
+    background-size: 48px 48px;
+    pointer-events: none;
+    z-index: 0;
+  }
+  /* CRT SCANLINES */
+  body::after {
+    content: '';
+    position: fixed; inset: 0;
+    background: repeating-linear-gradient(
+      to bottom,
+      transparent 0 2px,
+      rgba(255,255,255,0.015) 2px 3px
+    );
+    pointer-events: none;
+    z-index: 1;
+    mix-blend-mode: overlay;
+  }
+
+  .wrap { position: relative; z-index: 2; }
+  main { max-width: 1180px; margin: 0 auto; padding: 0 2rem; }
+
+  /* NAV */
+  nav {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 2rem;
+    max-width: 1180px; margin: 0 auto;
+    border-bottom: 1px dashed var(--dim);
+  }
+  .brand {
+    font-family: 'VT323', 'IBM Plex Mono', monospace;
+    font-size: 2.25rem;
+    color: var(--cyan);
+    letter-spacing: 0.05em;
+    line-height: 1;
+  }
+  .brand::before { content: '◐ '; color: var(--magenta); }
+  nav ul { display: flex; gap: 1.5rem; list-style: none; font-size: 13px; }
+  nav a { color: var(--paper); text-decoration: none; opacity: 0.7; transition: opacity 0.2s, color 0.2s; }
+  nav a:hover { opacity: 1; color: var(--cyan); }
+  nav .cta {
+    padding: 0.5rem 1rem;
+    border: 1px solid var(--cyan);
+    color: var(--cyan);
+    background: transparent;
+    font-family: inherit;
+    font-size: 13px;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+  nav .cta:hover { background: var(--cyan); color: var(--void); }
+
+  /* HERO */
+  .hero {
+    padding: 5rem 2rem 4rem;
+    max-width: 1180px; margin: 0 auto;
+    position: relative;
+  }
+  .hero .status {
+    display: inline-flex; align-items: center; gap: 0.5rem;
+    font-size: 12px; opacity: 0.7;
+    margin-bottom: 2.5rem;
+  }
+  .hero .status::before {
+    content: ''; display: inline-block;
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--cyan); box-shadow: 0 0 12px var(--cyan);
+    animation: blink 2s infinite;
+  }
+  @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+  .hero h1 {
+    font-family: 'VT323', monospace;
+    font-size: clamp(3.5rem, 10vw, 8rem);
+    font-weight: 400;
+    line-height: 0.9;
+    letter-spacing: -0.02em;
+    margin-bottom: 1.5rem;
+    color: var(--paper);
+  }
+  .hero h1 em { font-style: normal; color: var(--cyan); }
+  .hero h1 .mag { color: var(--magenta); font-style: normal; }
+  .hero .subline {
+    max-width: 580px;
+    font-size: 16px;
+    line-height: 1.6;
+    color: #b7bcd8;
+    margin-bottom: 2.5rem;
+  }
+  .hero .hactions {
+    display: flex; gap: 1rem; flex-wrap: wrap;
+    margin-bottom: 3rem;
+  }
+  .btn-solid {
+    padding: 0.85rem 1.6rem;
+    background: var(--cyan); color: var(--void);
+    font-family: inherit; font-size: 13px; font-weight: 600;
+    border: none; cursor: pointer;
+    text-decoration: none;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+  }
+  .btn-outline {
+    padding: 0.85rem 1.6rem;
+    background: transparent;
+    color: var(--paper);
+    border: 1px solid var(--dim);
+    font-family: inherit; font-size: 13px; font-weight: 500;
+    cursor: pointer;
+    text-decoration: none;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+  }
+  .btn-outline::before { content: '$ '; color: var(--cyan); }
+
+  /* TERMINAL */
+  .term {
+    background: #07081a;
+    border: 1px solid var(--dim);
+    border-radius: 2px;
+    padding: 1.5rem 1.75rem 1.75rem;
+    font-size: 13px;
+    line-height: 1.75;
+    overflow-x: auto;
+    box-shadow: 0 0 30px rgba(94, 234, 212, 0.08), inset 0 0 0 1px rgba(94, 234, 212, 0.05);
+    position: relative;
+  }
+  .term::before {
+    content: '';
+    position: absolute; top: 0; left: 0; right: 0; height: 26px;
+    background: #111329;
+    border-bottom: 1px solid var(--dim);
+  }
+  .term::after {
+    content: '● ● ●';
+    position: absolute; top: 7px; left: 12px;
+    color: #2c3050; letter-spacing: 3px; font-size: 10px;
+  }
+  .term .t-body { margin-top: 1rem; }
+  .term .prompt::before { content: '$ '; color: var(--magenta); }
+  .term .comment { color: #5b6082; }
+  .term .out { color: var(--paper); }
+  .term .key { color: var(--cyan); }
+  .term .ok { color: var(--cyan); }
+  .term .warn { color: var(--amber); }
+  .term .err { color: var(--magenta); }
+
+  /* STATS STRIP */
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0;
+    padding: 2.5rem 0;
+    border-top: 1px dashed var(--dim);
+    border-bottom: 1px dashed var(--dim);
+    margin-top: 3rem;
+  }
+  .stat { padding: 0 1.5rem; border-right: 1px dashed var(--dim); }
+  .stat:last-child { border-right: 0; }
+  .stat .v {
+    font-family: 'VT323', monospace;
+    font-size: 3rem; line-height: 1; color: var(--cyan);
+    text-shadow: 0 0 14px rgba(94, 234, 212, 0.45);
+  }
+  .stat .l {
+    font-size: 11px; color: #9096b8; margin-top: 0.3rem;
+    text-transform: uppercase; letter-spacing: 0.12em;
+  }
+
+  /* FEATURES */
+  .features {
+    max-width: 1180px; margin: 0 auto;
+    padding: 7rem 2rem 5rem;
+  }
+  .section-head {
+    margin-bottom: 3.5rem;
+  }
+  .kicker {
+    font-size: 12px; color: var(--magenta);
+    letter-spacing: 0.18em; text-transform: uppercase;
+    margin-bottom: 0.75rem;
+  }
+  .kicker::before { content: '// '; opacity: 0.6; }
+  .features h2 {
+    font-family: 'VT323', monospace;
+    font-size: clamp(2.5rem, 6vw, 4.5rem);
+    font-weight: 400;
+    line-height: 1;
+    color: var(--paper);
+    max-width: 18ch;
+  }
+  .features h2 em { font-style: normal; color: var(--magenta); }
+  .fgrid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1.5rem;
+  }
+  .fcard {
+    border: 1px solid var(--dim);
+    padding: 1.75rem;
+    background: rgba(7, 8, 26, 0.6);
+    position: relative;
+    transition: border-color 0.2s, transform 0.2s;
+  }
+  .fcard:hover { border-color: var(--cyan); transform: translateY(-3px); }
+  .fcard .num {
+    font-family: 'VT323', monospace;
+    font-size: 2.5rem; color: var(--cyan);
+    line-height: 1; margin-bottom: 1rem;
+    text-shadow: 0 0 10px rgba(94, 234, 212, 0.5);
+  }
+  .fcard h3 {
+    font-size: 17px; font-weight: 600; color: var(--paper);
+    margin-bottom: 0.7rem;
+  }
+  .fcard p { font-size: 13px; color: #9096b8; line-height: 1.6; }
+  .fcard .tag {
+    display: inline-block;
+    margin-top: 1rem;
+    font-size: 11px; color: var(--amber);
+    padding: 2px 8px; border: 1px solid var(--amber);
+    letter-spacing: 0.1em; text-transform: uppercase;
+  }
+
+  /* CODE SECTION */
+  .code-sec {
+    max-width: 1180px; margin: 0 auto;
+    padding: 4rem 2rem;
+    display: grid; grid-template-columns: 1fr 1.5fr; gap: 4rem;
+    align-items: start;
+  }
+  .code-sec h2 {
+    font-family: 'VT323', monospace;
+    font-size: clamp(2rem, 4.5vw, 3.5rem);
+    line-height: 1;
+    color: var(--paper);
+    margin-bottom: 1rem;
+  }
+  .code-sec h2 em { font-style: normal; color: var(--magenta); }
+  .code-sec .descr p { font-size: 14px; color: #9096b8; margin-bottom: 0.9rem; }
+  .code-sec .lang-switch {
+    display: flex; gap: 0.5rem; margin-top: 1.5rem;
+  }
+  .code-sec .lang-switch span {
+    padding: 0.3rem 0.8rem;
+    border: 1px solid var(--dim);
+    font-size: 11px;
+    color: #777ca0;
+    cursor: default;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .code-sec .lang-switch span.active { border-color: var(--cyan); color: var(--cyan); }
+
+  /* PRICING */
+  .pricing {
+    max-width: 1180px; margin: 0 auto;
+    padding: 5rem 2rem;
+  }
+  .pgrid {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem;
+    margin-top: 3rem;
+  }
+  .plan {
+    border: 1px solid var(--dim);
+    padding: 2rem 1.75rem;
+    position: relative;
+  }
+  .plan.hot { border-color: var(--cyan); background: rgba(94, 234, 212, 0.04); }
+  .plan.hot::before {
+    content: '★ POPULAR';
+    position: absolute; top: -9px; left: 1.5rem;
+    background: var(--cyan); color: var(--void);
+    padding: 2px 8px; font-size: 10px;
+    letter-spacing: 0.15em; font-weight: 700;
+  }
+  .plan h3 {
+    font-family: 'VT323', monospace;
+    font-size: 2rem; line-height: 1;
+    color: var(--paper); margin-bottom: 0.5rem;
+  }
+  .plan .price {
+    font-family: 'VT323', monospace;
+    font-size: 3rem; color: var(--cyan); line-height: 1; margin: 1.2rem 0 0.25rem;
+    text-shadow: 0 0 10px rgba(94, 234, 212, 0.4);
+  }
+  .plan .price small { font-size: 14px; opacity: 0.6; margin-left: 0.3rem; }
+  .plan .pnote { font-size: 12px; color: #777ca0; margin-bottom: 1.5rem; }
+  .plan ul { list-style: none; }
+  .plan li {
+    font-size: 13px; color: #cbd0e8;
+    padding: 0.4rem 0;
+    border-bottom: 1px dotted var(--dim);
+  }
+  .plan li::before { content: '→ '; color: var(--cyan); opacity: 0.6; }
+  .plan li:last-child { border-bottom: 0; }
+  .plan .pcta {
+    display: block; margin-top: 1.5rem; text-align: center;
+    padding: 0.7rem 1rem; font-size: 12px;
+    font-family: inherit; background: transparent;
+    border: 1px solid var(--dim); color: var(--paper);
+    cursor: pointer; text-decoration: none;
+    letter-spacing: 0.1em; text-transform: uppercase;
+  }
+  .plan.hot .pcta { background: var(--cyan); color: var(--void); border-color: var(--cyan); font-weight: 600; }
+
+  /* FOOTER */
+  footer {
+    border-top: 1px dashed var(--dim);
+    padding: 3rem 2rem 2rem;
+    max-width: 1180px; margin: 5rem auto 0;
+  }
+  .fgrid2 {
+    display: grid; grid-template-columns: 1.5fr 1fr 1fr 1fr; gap: 3rem;
+    padding-bottom: 3rem;
+    border-bottom: 1px dashed var(--dim);
+  }
+  .fcol h4 {
+    font-size: 11px; color: var(--cyan);
+    text-transform: uppercase; letter-spacing: 0.15em;
+    margin-bottom: 1rem;
+  }
+  .fcol h4::before { content: '— '; }
+  .fcol ul { list-style: none; }
+  .fcol li { margin-bottom: 0.5rem; font-size: 12px; }
+  .fcol a { color: #9096b8; text-decoration: none; }
+  .fcol a:hover { color: var(--paper); }
+  .fbrand p { font-size: 12px; color: #777ca0; max-width: 32ch; margin-top: 0.8rem; }
+  .fbot {
+    margin-top: 2rem; display: flex; justify-content: space-between;
+    font-size: 11px; color: #5b6082;
+    flex-wrap: wrap; gap: 1rem;
+  }
+
+  /* RESPONSIVE */
+  @media (max-width: 900px) {
+    nav ul { display: none; }
+    .stats { grid-template-columns: repeat(2, 1fr); gap: 1.5rem; }
+    .stat { border-right: 0; border-bottom: 1px dashed var(--dim); padding-bottom: 1rem; }
+    .fgrid, .pgrid { grid-template-columns: 1fr; }
+    .code-sec { grid-template-columns: 1fr; gap: 2rem; }
+    .fgrid2 { grid-template-columns: 1fr 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav>
+  <span class="brand">orbit</span>
+  <ul>
+    <li><a href="#features">features</a></li>
+    <li><a href="#docs">docs</a></li>
+    <li><a href="#pricing">pricing</a></li>
+    <li><a href="#">changelog</a></li>
+    <li><a href="#">github ↗</a></li>
+  </ul>
+  <button class="cta">open dashboard →</button>
+</nav>
+
+<!-- HERO -->
+<section class="hero">
+  <div class="status">all systems operational · 142ms avg p50</div>
+  <h1>
+    Background<br>
+    <em>jobs</em> that don't<br>
+    <span class="mag">lose</span> sleep.
+  </h1>
+  <p class="subline">
+    Distributed queues for Node, Python and Go. Retries you can reason about,
+    workers you can actually deploy, and a dashboard that doesn't pretend
+    everything is fine when it isn't.
+  </p>
+  <div class="hactions">
+    <a href="#" class="btn-solid">Start free →</a>
+    <a href="#" class="btn-outline">npx create-orbit</a>
+  </div>
+
+  <!-- TERMINAL DEMO -->
+  <div class="term">
+    <div class="t-body">
+      <div><span class="comment"># define a worker — 4 lines of code</span></div>
+      <div><span class="prompt"></span>orbit init &amp;&amp; cat worker.js</div>
+      <div class="out"><span class="key">import</span> { queue } <span class="key">from</span> <span class="ok">'@orbit/client'</span>;</div>
+      <div class="out"><span class="key">queue</span>(<span class="ok">'send-email'</span>, <span class="key">async</span> (job) =&gt; {</div>
+      <div class="out">  <span class="key">await</span> sendGrid.send(job.data);</div>
+      <div class="out">});</div>
+      <div style="height: 0.5rem"></div>
+      <div><span class="prompt"></span>orbit deploy --env prod</div>
+      <div class="ok">✓ built in 2.3s</div>
+      <div class="ok">✓ 3 workers scaled across eu-west-1, us-east-1</div>
+      <div class="warn">⚠ 1 job retrying (attempt 2/5) · trace abc...</div>
+      <div class="ok">✓ ready at https://orbit.sh/app/x-qz7h</div>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat">
+      <div class="v">42M+</div>
+      <div class="l">jobs / month</div>
+    </div>
+    <div class="stat">
+      <div class="v">99.99</div>
+      <div class="l">uptime last 90d</div>
+    </div>
+    <div class="stat">
+      <div class="v">142ms</div>
+      <div class="l">avg enqueue → start</div>
+    </div>
+    <div class="stat">
+      <div class="v">&lt;4</div>
+      <div class="l">lines to ship a worker</div>
+    </div>
+  </div>
+</section>
+
+<!-- FEATURES -->
+<section class="features" id="features">
+  <div class="section-head">
+    <div class="kicker">primitives</div>
+    <h2>Built for<br>the things that <em>actually</em> break.</h2>
+  </div>
+  <div class="fgrid">
+    <div class="fcard">
+      <div class="num">01</div>
+      <h3>Retries you can read</h3>
+      <p>Exponential, linear, or custom. Every retry ships with the exception, stack trace, and a replay-able payload. No more "retry loop ate my database".</p>
+      <span class="tag">dead-letter</span>
+    </div>
+    <div class="fcard">
+      <div class="num">02</div>
+      <h3>Workers across regions</h3>
+      <p>Deploy to Fly, Railway, or your own k8s. One CLI, autoscaling based on queue depth, no sidecar runtime to babysit.</p>
+      <span class="tag">multi-region</span>
+    </div>
+    <div class="fcard">
+      <div class="num">03</div>
+      <h3>Observability, stock</h3>
+      <p>Every job, every retry, every side-effect — traced by default. OpenTelemetry export, Grafana dashboard included, logs you can grep.</p>
+      <span class="tag">otel export</span>
+    </div>
+    <div class="fcard">
+      <div class="num">04</div>
+      <h3>Scheduled &amp; cron</h3>
+      <p>Repeatable jobs with timezone-aware cron, de-duplication windows, and a clear contract: if the schedule slips, you'll know before the customer does.</p>
+      <span class="tag">tz-aware</span>
+    </div>
+    <div class="fcard">
+      <div class="num">05</div>
+      <h3>Priority lanes</h3>
+      <p>Route VIP customers through a priority lane. Demote batch work to slow lanes automatically. Fair queueing that doesn't starve anyone.</p>
+      <span class="tag">weighted</span>
+    </div>
+    <div class="fcard">
+      <div class="num">06</div>
+      <h3>Typed contracts</h3>
+      <p>Generate type-safe clients for each queue. Breaking schema changes are a compile error, not a 3am page.</p>
+      <span class="tag">ts · zod · pydantic</span>
+    </div>
+  </div>
+</section>
+
+<!-- CODE -->
+<section class="code-sec" id="docs">
+  <div class="descr">
+    <div class="kicker">the api</div>
+    <h2>4 lines.<br>Not a <em>framework.</em></h2>
+    <p>A queue is a queue. We give you primitives — enqueue, consume, observe — and stay out of the way of your business logic.</p>
+    <p>Works with what you already have: pg, redis, or our hosted store. Your call.</p>
+    <div class="lang-switch">
+      <span class="active">node</span>
+      <span>python</span>
+      <span>go</span>
+      <span>rust</span>
+    </div>
+  </div>
+  <div class="term">
+    <div class="t-body">
+      <div><span class="comment">// orbit.ts — define the queue</span></div>
+      <div class="out"><span class="key">import</span> { createQueue } <span class="key">from</span> <span class="ok">'@orbit/client'</span>;</div>
+      <div style="height: 0.5rem"></div>
+      <div class="out"><span class="key">export const</span> emails = createQueue({</div>
+      <div class="out">  name: <span class="ok">'emails'</span>,</div>
+      <div class="out">  schema: z.object({ to: z.string().email() }),</div>
+      <div class="out">  retries: { max: 5, backoff: <span class="ok">'exponential'</span> },</div>
+      <div class="out">});</div>
+      <div style="height: 0.5rem"></div>
+      <div><span class="comment">// route.ts — enqueue from anywhere</span></div>
+      <div class="out"><span class="key">await</span> emails.enqueue({ to: user.email });</div>
+      <div style="height: 0.5rem"></div>
+      <div><span class="comment">// worker.ts — process in the background</span></div>
+      <div class="out">emails.consume(<span class="key">async</span> ({ data }) =&gt; {</div>
+      <div class="out">  <span class="key">await</span> sendGrid.send(data);</div>
+      <div class="out">});</div>
+    </div>
+  </div>
+</section>
+
+<!-- PRICING -->
+<section class="pricing" id="pricing">
+  <div class="section-head">
+    <div class="kicker">pricing</div>
+    <h2>Pay for jobs,<br>not for <em>seats</em>.</h2>
+  </div>
+  <div class="pgrid">
+    <div class="plan">
+      <h3>hobby</h3>
+      <div class="pnote">for indie and weekend projects</div>
+      <div class="price">$0<small>/mo</small></div>
+      <ul>
+        <li>100k jobs / mo</li>
+        <li>1 environment</li>
+        <li>7-day retention</li>
+        <li>community discord</li>
+      </ul>
+      <a href="#" class="pcta">start free</a>
+    </div>
+    <div class="plan hot">
+      <h3>team</h3>
+      <div class="pnote">for small teams shipping serious things</div>
+      <div class="price">$49<small>/mo</small></div>
+      <ul>
+        <li>5M jobs / mo included</li>
+        <li>unlimited envs</li>
+        <li>90-day retention</li>
+        <li>slack support · 4h sla</li>
+        <li>multi-region deploy</li>
+      </ul>
+      <a href="#" class="pcta">start 14-day trial</a>
+    </div>
+    <div class="plan">
+      <h3>scale</h3>
+      <div class="pnote">for workloads that can't nap</div>
+      <div class="price">talk<small> / volume</small></div>
+      <ul>
+        <li>unmetered throughput</li>
+        <li>dedicated workers</li>
+        <li>audit log export</li>
+        <li>on-call escalation</li>
+        <li>soc2 · pen-test report</li>
+      </ul>
+      <a href="#" class="pcta">contact sales →</a>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="fgrid2">
+    <div class="fbrand">
+      <span class="brand">orbit</span>
+      <p>Queues you forget about, in the best way. Built by three people who spent a decade debugging other people's job systems.</p>
+    </div>
+    <div class="fcol">
+      <h4>product</h4>
+      <ul>
+        <li><a href="#">features</a></li>
+        <li><a href="#">changelog</a></li>
+        <li><a href="#">roadmap</a></li>
+        <li><a href="#">status</a></li>
+      </ul>
+    </div>
+    <div class="fcol">
+      <h4>developers</h4>
+      <ul>
+        <li><a href="#">docs</a></li>
+        <li><a href="#">api ref</a></li>
+        <li><a href="#">cli</a></li>
+        <li><a href="#">examples</a></li>
+      </ul>
+    </div>
+    <div class="fcol">
+      <h4>company</h4>
+      <ul>
+        <li><a href="#">about</a></li>
+        <li><a href="#">blog</a></li>
+        <li><a href="#">careers</a></li>
+        <li><a href="#">press</a></li>
+      </ul>
+    </div>
+  </div>
+  <div class="fbot">
+    <span>© 2024—2026 orbit · pid@orbit.sh</span>
+    <span>uptime 99.99 last 90d · soc2 type ii · iso 27001</span>
+    <span>spec demo · @rajion9</span>
+  </div>
+</footer>
+
+</div>
+</body>
+</html>
